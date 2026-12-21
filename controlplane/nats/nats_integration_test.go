@@ -217,8 +217,8 @@ func TestSubjectFor(t *testing.T) {
 	}
 }
 
-// TestEnsureStreamsConsumers confirms the six streams + seven consumers
-// from nats.d2 are idempotently declared.
+// TestEnsureStreamsConsumers confirms the streams and consumers are
+// idempotently declared.
 func TestEnsureStreamsConsumers(t *testing.T) {
 	ctx := context.Background()
 	_, js, err := nats.Connect(ctx, natsURL)

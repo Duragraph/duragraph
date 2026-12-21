@@ -301,8 +301,8 @@ func TestServer_New_Routes_Wired(t *testing.T) {
 // TestServer_Relay_Wired proves New starts the outbox relay (when
 // Relays=true) and the relay publishes outbox rows to NATS — end-to-end
 // through the composition root, not just the nats package directly.
-// Drive it by POST /api/v1/threads/{id}/runs to emit a run.created
-// event, then receive it from NATS via a core-NATS subscriber.
+// Verify that assistant and thread creation events are stored in
+// JetStream and that run.created reaches a core-NATS subscriber.
 func TestServer_Relay_Wired(t *testing.T) {
 	ctx := context.Background()
 	resetTables(t)
@@ -377,6 +377,26 @@ func TestServer_Relay_Wired(t *testing.T) {
 	res.Body.Close()
 	thID, _ := th["thread_id"].(string)
 
+	// Core NATS can deliver a message even when JetStream has no matching
+	// stream. Verify the outbox acknowledgement and persisted envelopes.
+	pool, err := pgxpool.New(ctx, tenantDSN)
+	if err != nil {
+		t.Fatalf("pool: %v", err)
+	}
+	defer pool.Close()
+	js, err := jetstream.New(nc)
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	for _, resource := range []struct{ eventType, id string }{
+		{"assistant.created", asstID},
+		{"thread.created", thID},
+	} {
+		t.Run(resource.eventType, func(t *testing.T) {
+			assertResourceEventPublished(t, pool, js, resource.eventType, resource.id)
+		})
+	}
+
 	// run on thread — this emits a run.created outbox row.
 	body := fmt.Sprintf(`{"assistant_id":%q,"input":{"m":"x"}}`, asstID)
 	res, err = http.Post("http://"+addr+"/api/v1/threads/"+thID+"/runs", "application/json",
@@ -414,6 +434,65 @@ func TestServer_Relay_Wired(t *testing.T) {
 	cancel()
 	// Give Run a moment to finish; the deferred srv.Close() will tidy up.
 	time.Sleep(500 * time.Millisecond)
+}
+
+func assertResourceEventPublished(t *testing.T, pool *pgxpool.Pool, js jetstream.JetStream, eventType, id string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	var eventID string
+	for {
+		var published, retryScheduled bool
+		var lastError string
+		err := pool.QueryRow(ctx, `
+			SELECT event_id::text, published, COALESCE(last_error, ''), next_retry_at IS NOT NULL
+			FROM outbox WHERE aggregate_id = $1 AND event_type = $2
+		`, id, eventType).Scan(&eventID, &published, &lastError, &retryScheduled)
+		if err != nil {
+			t.Fatalf("outbox row for %s: %v", eventType, err)
+		}
+		if published {
+			break
+		}
+		if retryScheduled {
+			t.Fatalf("event %s is pending with retry scheduled: %s", eventID, lastError)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("relay did not mark %s published: %v", eventType, ctx.Err())
+		case <-tick.C:
+		}
+	}
+
+	subject := "duragraph.events." + eventType
+	streamName, err := js.StreamNameBySubject(ctx, subject)
+	if err != nil {
+		t.Fatalf("stream for %s: %v", subject, err)
+	}
+	stream, err := js.Stream(ctx, streamName)
+	if err != nil {
+		t.Fatalf("open stream %s: %v", streamName, err)
+	}
+	msg, err := stream.GetLastMsgForSubject(ctx, subject)
+	if err != nil {
+		t.Fatalf("stored message for %s: %v", subject, err)
+	}
+	if got := msg.Header.Get(natsgo.MsgIdHdr); got != eventID {
+		t.Errorf("Nats-Msg-Id: got %q, want %q", got, eventID)
+	}
+	var env struct {
+		EventID     string `json:"event_id"`
+		EventType   string `json:"event_type"`
+		AggregateID string `json:"aggregate_id"`
+	}
+	if err := json.Unmarshal(msg.Data, &env); err != nil {
+		t.Fatalf("decode %s: %v", subject, err)
+	}
+	if env.EventID != eventID || env.EventType != eventType || env.AggregateID != id {
+		t.Errorf("unexpected stored envelope: %+v", env)
+	}
 }
 
 // TestServerStartsRunProcessor proves New/Run actually starts the

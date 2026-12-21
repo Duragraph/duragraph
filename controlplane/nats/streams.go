@@ -18,6 +18,8 @@
 //	duragraph.worker_commands.worker.graph.execute   → stream WORKER_COMMANDS
 //	duragraph.platform_users.user.signed_up           → stream PLATFORM_USERS
 //	duragraph.platform_tenants.tenant.provisioning    → stream PLATFORM_TENANTS
+//	duragraph.events.assistant.created                → stream RESOURCE_EVENTS
+//	duragraph.events.thread.created                   → stream RESOURCE_EVENTS
 package nats
 
 import (
@@ -37,9 +39,7 @@ import (
 // StreamConfig.Duplicates.
 const dedupWindow = 2 * time.Minute
 
-// streamSpec is one of the six duragraph JetStream streams declared in
-// nats.d2. Subjects use the canonical "duragraph.<family>.>" wildcard;
-// every message published must fall under one of these streams.
+// streamSpec declares the subjects captured by a DuraGraph JetStream stream.
 type streamSpec struct {
 	name     string
 	subjects []string
@@ -55,6 +55,7 @@ var tenantStreams = []streamSpec{
 	{name: "EXECUTION", subjects: []string{"duragraph.executions.>"}},
 	{name: "INTERRUPTS", subjects: []string{"duragraph.interrupts.>"}},
 	{name: "WORKER_COMMANDS", subjects: []string{"duragraph.worker_commands.>"}},
+	{name: "RESOURCE_EVENTS", subjects: []string{"duragraph.events.assistant.>", "duragraph.events.thread.>"}},
 }
 
 // systemStreams are the singleton system-account streams (nats.d2
@@ -74,7 +75,7 @@ func allStreams() []streamSpec {
 	return out
 }
 
-// EnsureStreams idempotently creates or updates the six duragraph
+// EnsureStreams idempotently creates or updates the DuraGraph
 // JetStream streams with the dedup window configured. Safe to call on
 // every relay/publisher start. Existing streams keep their stored
 // messages; only the subject list + dedup window are reconciled.
