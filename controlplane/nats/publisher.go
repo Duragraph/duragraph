@@ -103,6 +103,8 @@ func (p *Publisher) publish(ctx context.Context, subject string, payload any, ms
 //	user.approved          → duragraph.platform_users.user.approved
 //	tenant.provisioning    → duragraph.platform_tenants.tenant.provisioning
 //	interrupt.created      → duragraph.interrupts.interrupt.created
+//	assistant.created      → duragraph.events.assistant.created
+//	thread.created         → duragraph.events.thread.created
 func SubjectFor(eventType string) string {
 	return "duragraph." + categoryFor(eventType) + "." + eventType
 }
@@ -135,9 +137,8 @@ func categoryFor(eventType string) string {
 	// bridge already looks (it subscribes to duragraph.executions.>), which is
 	// the whole reason api.d2 lists them in the SSE catalogue.
 	//
-	// Without this they fell to the "events" default, and NO stream captures
-	// duragraph.events.> — publishing produced "no response from stream" and
-	// the event was retried forever in the outbox.
+	// The resource stream only captures assistant and thread subjects under
+	// duragraph.events, so these execution details would fail to publish there.
 	case "llm", "tool", "checkpoint":
 		return "executions"
 	case "run":
